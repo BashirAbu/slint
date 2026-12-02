@@ -5,8 +5,13 @@
 use std::cell::{OnceCell, RefCell};
 
 use block2::RcBlock;
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained};
-use objc2_foundation::{NSDefaultRunLoopMode, NSObject, NSObjectProtocol, NSRect, NSRunLoop};
+use objc2::{
+    DefinedClass, MainThreadMarker, MainThreadOnly, Message as _, define_class, msg_send,
+    rc::Retained,
+};
+use objc2_foundation::{
+    NSDefaultRunLoopMode, NSObject, NSObjectProtocol, NSPoint, NSRect, NSRunLoop, NSSize,
+};
 use objc2_quartz_core::{CADisplayLink, CATransaction};
 use objc2_ui_kit::{UIView, UIViewAnimating as _, UIViewAnimationCurve, UIViewPropertyAnimator};
 
@@ -95,7 +100,12 @@ impl KeyboardCurveSampler {
         let view = UIView::new(mtm);
         content_view.addSubview(&view);
 
-        let target = DisplayLinkTarget::new(mtm, view.clone(), sampler);
+        // The window is told only the part of the keyboard over it, so a keyboard that slid off
+        // the bottom leaves a size of zero rather than its full height below the window.
+        let window_view = content_view.retain();
+        let target = DisplayLinkTarget::new(mtm, view.clone(), move |frame| {
+            sampler(over(frame, window_view.bounds()))
+        });
         let display_link =
             unsafe { CADisplayLink::displayLinkWithTarget_selector(&target, objc2::sel!(tick:)) };
 
@@ -138,6 +148,15 @@ impl KeyboardCurveSampler {
     }
 }
 
+/// The part of the keyboard's `frame` that covers `bounds`, full width, from the higher of the two
+/// tops to the lower of the two bottoms; of no height once the keyboard is out of the bounds.
+fn over(frame: NSRect, bounds: NSRect) -> NSRect {
+    let top = frame.origin.y.max(bounds.origin.y);
+    let bottom = (frame.origin.y + frame.size.height).min(bounds.origin.y + bounds.size.height);
+    let top = top.min(bounds.origin.y + bounds.size.height);
+    NSRect::new(NSPoint::new(frame.origin.x, top), NSSize::new(frame.size.width, (bottom - top).max(0.)))
+}
+
 impl Drop for DisplayLinkTargetIvars {
     fn drop(&mut self) {
         if let Some(display_link) = self.display_link.get() {
@@ -147,5 +166,26 @@ impl Drop for DisplayLinkTargetIvars {
             animator.stopAnimation(true);
         }
         self.view.removeFromSuperview();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(y: f64, height: f64) -> NSRect {
+        NSRect::new(NSPoint::new(0., y), NSSize::new(402., height))
+    }
+
+    #[test]
+    fn a_keyboard_off_the_window_covers_none_of_it() {
+        let window = rect(0., 874.);
+        // Up: all of it is over the window.
+        assert_eq!(over(rect(538., 336.), window), rect(538., 336.));
+        // Halfway down: only the part still over the window.
+        assert_eq!(over(rect(706., 336.), window), rect(706., 168.));
+        // Gone below the bottom, as UIKit says of a hidden keyboard: none of it.
+        assert_eq!(over(rect(874., 336.), window), rect(874., 0.));
+        assert_eq!(over(rect(1000., 336.), window), rect(874., 0.));
     }
 }
