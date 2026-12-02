@@ -154,7 +154,10 @@ fn over(frame: NSRect, bounds: NSRect) -> NSRect {
     let top = frame.origin.y.max(bounds.origin.y);
     let bottom = (frame.origin.y + frame.size.height).min(bounds.origin.y + bounds.size.height);
     let top = top.min(bounds.origin.y + bounds.size.height);
-    NSRect::new(NSPoint::new(frame.origin.x, top), NSSize::new(frame.size.width, (bottom - top).max(0.)))
+    NSRect::new(
+        NSPoint::new(frame.origin.x, top),
+        NSSize::new(frame.size.width, (bottom - top).max(0.)),
+    )
 }
 
 impl Drop for DisplayLinkTargetIvars {

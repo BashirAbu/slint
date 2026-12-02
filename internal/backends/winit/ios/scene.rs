@@ -13,6 +13,11 @@
 // Apple's TN3187 describes the migration and the manifest keys:
 // https://developer.apple.com/documentation/technotes/tn3187-migrating-to-the-uikit-scene-based-life-cycle
 //
+// The scene also receives the URLs other apps open with the app's scheme, at
+// launch and while it runs. They are posted as `SlintSceneOpenURLNotification`
+// with the `NSURL` as its object, for the app to observe: winit has no event
+// for them.
+//
 // None of this is specific to Slint, so it belongs next to the windows winit
 // creates.
 // TODO: Upstream it when upgrading to the next winit version.
@@ -27,11 +32,12 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{ClassType as _, MainThreadMarker, MainThreadOnly, Message as _, define_class};
 use objc2_foundation::{
-    NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSString,
+    NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSSet, NSString,
 };
 use objc2_ui_kit::{
-    UIApplication, UISceneDelegate, UISceneWillConnectNotification, UIView, UIWindow,
-    UIWindowScene, UIWindowSceneDelegate, UIWindowSceneSessionRoleApplication,
+    UIApplication, UIOpenURLContext, UIScene, UISceneConnectionOptions, UISceneDelegate,
+    UISceneSession, UISceneWillConnectNotification, UIView, UIWindow, UIWindowScene,
+    UIWindowSceneDelegate, UIWindowSceneSessionRoleApplication,
 };
 use winit::window::WindowId;
 
@@ -45,12 +51,43 @@ define_class!(
 
     unsafe impl NSObjectProtocol for SlintWindowSceneDelegate {}
 
-    // UIKit only needs this class to exist and to conform. The windows are
-    // attached from `register_scene_notifications`, which can reach them.
-    unsafe impl UISceneDelegate for SlintWindowSceneDelegate {}
+    // The windows are attached from `register_scene_notifications`, which can
+    // reach them; the delegate passes on the URLs the scene is opened with.
+    unsafe impl UISceneDelegate for SlintWindowSceneDelegate {
+        #[unsafe(method(scene:willConnectToSession:options:))]
+        fn will_connect(
+            &self,
+            _scene: &UIScene,
+            _session: &UISceneSession,
+            options: &UISceneConnectionOptions,
+        ) {
+            // UIKit answers nil, not an empty set, for a launch without URLs,
+            // which the generated binding takes for a broken promise and panics.
+            let contexts: Option<Retained<NSSet<UIOpenURLContext>>> =
+                unsafe { objc2::msg_send![options, URLContexts] };
+            if let Some(contexts) = contexts {
+                post_urls(&contexts);
+            }
+        }
+
+        #[unsafe(method(scene:openURLContexts:))]
+        fn open_urls(&self, _scene: &UIScene, contexts: &NSSet<UIOpenURLContext>) {
+            post_urls(contexts);
+        }
+    }
 
     unsafe impl UIWindowSceneDelegate for SlintWindowSceneDelegate {}
 );
+
+/// Each URL posted as `SlintSceneOpenURLNotification`, in the order UIKit gave
+/// them.
+fn post_urls(contexts: &NSSet<UIOpenURLContext>) {
+    let name = NSString::from_str("SlintSceneOpenURLNotification");
+    let center = NSNotificationCenter::defaultCenter();
+    for context in contexts.iter() {
+        unsafe { center.postNotificationName_object(&name, Some(context.URL().as_ref())) };
+    }
+}
 
 /// Attaches the window hosting `view` to the app's window scene, for windows
 /// created after the scene connected. A window created before that is attached
@@ -166,7 +203,39 @@ fn attach(window: &UIWindow, window_scene: &UIWindowScene) {
         return;
     }
     window.setWindowScene(Some(window_scene));
+    // The root view controller was set while the window had no scene, so the window keeps the
+    // screen's portrait safe-area insets after it turns: a landscape iPhone's content runs under
+    // the camera housing. Setting the controller again, now on the scene, lets UIKit follow it.
+    let root = window.rootViewController();
+    window.setRootViewController(None);
+    window.setRootViewController(root.as_deref());
     // winit already made the window visible, but a window without a scene never
     // reached the screen.
     window.makeKeyAndVisible();
+}
+
+/// The window's safe area, grown on iPadOS 26 and later to clear the window controls that a
+/// resizable window keeps in its top corner, which the plain safe area leaves out. The corner
+/// adapts vertically: content starts below the controls, as one inset cannot cover a corner
+/// alone. `None` before iPadOS 26 and on an iPhone, which has no window controls and whose
+/// rounded corners the region would also push the content below.
+pub(crate) fn safe_area_clear_of_window_controls(
+    winit_window: &winit::window::Window,
+) -> Option<objc2_ui_kit::UIEdgeInsets> {
+    use objc2_ui_kit::{
+        UITraitEnvironment as _, UIUserInterfaceIdiom, UIViewLayoutRegion,
+        UIViewLayoutRegionAdaptivityAxis,
+    };
+    if !objc2::available!(ios = 26.0) {
+        return None;
+    }
+    let view = content_view(winit_window);
+    // Safety: a plain property read of the view's trait collection, on the main thread.
+    if unsafe { view.traitCollection().userInterfaceIdiom() } != UIUserInterfaceIdiom::Pad {
+        return None;
+    }
+    let region = UIViewLayoutRegion::safeAreaLayoutRegionWithCornerAdaptation(
+        UIViewLayoutRegionAdaptivityAxis::Vertical,
+    );
+    Some(view.edgeInsetsForLayoutRegion(&region))
 }

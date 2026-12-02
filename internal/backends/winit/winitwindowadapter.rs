@@ -2327,6 +2327,15 @@ impl WindowAdapterInternal for WinitWindowAdapter {
             .borrow()
             .as_window()
             .and_then(|window| {
+                if let Some(insets) = crate::ios::safe_area_clear_of_window_controls(&window) {
+                    let px = |points: f64| (points * window.scale_factor()).round() as i32;
+                    return Some(i_slint_core::lengths::PhysicalEdges::new(
+                        px(insets.top),
+                        px(insets.bottom),
+                        px(insets.left),
+                        px(insets.right),
+                    ));
+                }
                 let outer_position = window.outer_position().ok()?;
                 let inner_position = window.inner_position().ok()?;
                 let outer_size = window.outer_size();
