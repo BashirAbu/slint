@@ -470,6 +470,27 @@ fn an_overflowing_right_to_left_line_is_elided_on_the_left() {
 }
 
 #[test]
+fn an_overflowing_right_to_left_line_with_a_number_is_elided_wherever_the_cut_falls() {
+    // A number makes the line several runs. A cut through the last glyph of one leaves that run
+    // nothing to keep, and used to leave the line without an ellipsis.
+    let text = "\u{5d0}\u{5d1} 1 \u{5d2}\u{5d3} 30 \u{5d4}\u{5d5}\u{5d0}\u{5d1}";
+    let whole = elided(text, 1000.0, TextHorizontalAlignment::Right);
+    let full = whole.paragraphs[0].layout.full_width();
+    let mut width = 30.0;
+    while width < full - 1.0 {
+        let layout = elided(text, width, TextHorizontalAlignment::Right);
+        let (kept, ellipses) = elided_first_line(&layout);
+        assert_eq!(ellipses.len(), 1, "one ellipsis in a box {width} wide of {full}");
+        assert!(
+            ellipses[0] >= -0.5 && kept.iter().all(|(left, _)| *left >= ellipses[0]),
+            "the ellipsis at {} is left of the text {kept:?} in a box {width} wide",
+            ellipses[0]
+        );
+        width += 1.0;
+    }
+}
+
+#[test]
 fn an_overflowing_left_to_right_line_is_elided_on_the_right() {
     let width = 60.0;
     let layout = elided("abcdef ghijkl mnopqr", width, TextHorizontalAlignment::Right);

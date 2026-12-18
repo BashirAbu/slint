@@ -585,20 +585,18 @@ impl Layout {
         // run carries it.
         let (skip, take, ellipsis_x) = if self.elision_info.is_some() && line_start < 0.0 {
             // The glyphs left of the room the ellipsis takes are dropped; the run the cut falls
-            // in carries the ellipsis, just left of its first kept glyph.
+            // in carries the ellipsis, just left of its first kept glyph, or of the next run when
+            // the cut goes through its last one.
             let dropped = glyph_run
                 .positioned_glyphs()
                 .take_while(|glyph| glyph.x < ellipsis_advance)
                 .count();
-            let cut_inside = run_start.get() < ellipsis_advance && run_end.get() > ellipsis_advance;
-            let ellipsis_x = cut_inside
-                .then(|| {
-                    glyph_run
-                        .positioned_glyphs()
-                        .nth(dropped)
-                        .map(|glyph| glyph.x - ellipsis_advance)
-                })
-                .flatten();
+            let cut_inside =
+                run_start.get() <= ellipsis_advance && run_end.get() > ellipsis_advance;
+            let ellipsis_x = cut_inside.then(|| {
+                let first_kept = glyph_run.positioned_glyphs().nth(dropped);
+                first_kept.map_or(run_end.get(), |glyph| glyph.x) - ellipsis_advance
+            });
             (dropped, usize::MAX, ellipsis_x)
         } else {
             // Run starts after where the ellipsis would go - skip entirely
