@@ -399,6 +399,13 @@ pub(super) const SHORT_SCROLL_FILTER_DURATION: Duration =
 /// How far the user has to move the mouse to stop filtering scroll event from children after receiving a scroll event
 pub(super) const SCROLL_FILTER_DISTANCE_SQUARED: LogicalLength = LogicalLength::new(4 as _);
 
+/// The one axis a finger's drag moves the content along, chosen when it starts: the one it went furthest in.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum Axis {
+    X,
+    Y,
+}
+
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum CaptureEvents {
     MouseOrTouchScreen,
@@ -417,6 +424,13 @@ struct FlickableDataInner {
     last_mouse_position: LogicalPoint,
     /// Set to true if the flickable is flicking and capturing all mouse event, not forwarding back to the children
     capture_events: Option<CaptureEvents>,
+    /// The press in hand is a finger's, whose drag moves one axis at a time, as native lists on Android and iOS do.
+    touch: bool,
+    /// The axis a finger's drag in hand moves along, until it's released.
+    axis: Option<Axis>,
+    /// A finger's drag in hand went past the threshold along an axis this flickable can't move.
+    /// It's a child's or another flickable's to the end.
+    declined: bool,
     /// Heuristics for filtering scroll events from children after we have scrolled ourselves.
     /// We want to filter those to prevent the case where the user scrolls with the mouse wheel,
     /// but the mouse now moves over a child item, and that item captures the scroll event.
@@ -718,6 +732,9 @@ impl FlickableData {
                 }
 
                 inner.velocity_rb = VelocityRingBuffer::default();
+                inner.touch = event.is_from_touch();
+                inner.axis = None;
+                inner.declined = false;
                 inner.pressed_mouse_state = Some((crate::animations::current_tick(), *position));
                 inner.last_mouse_position = *position;
                 let content_x = (Flickable::FIELD_OFFSETS.content_x()).apply_pin(flick);
@@ -740,15 +757,28 @@ impl FlickableData {
                 }
             }
             MouseEvent::Moved { position, .. } => {
-                let do_intercept = inner.capture_events.is_some()
-                    || inner.pressed_mouse_state.is_some_and(
-                        |(pressed_time, pressed_mouse_position)| {
-                            let mouse_delta = *position - pressed_mouse_position;
-
-                            crate::animations::current_tick() - pressed_time <= DURATION_THRESHOLD
-                                && self.should_capture_mouse_direction(mouse_delta, flick, flick_rc)
-                        },
+                // Whose a drag is, is decided once, when it first goes past the threshold.
+                let mut take = || {
+                    let (pressed_time, pressed_mouse_position) = inner.pressed_mouse_state?;
+                    if inner.declined
+                        || crate::animations::current_tick() - pressed_time > DURATION_THRESHOLD
+                    {
+                        return None;
+                    }
+                    let mouse_delta = *position - pressed_mouse_position;
+                    let past = abs(mouse_delta.x_length()) > DISTANCE_THRESHOLD
+                        || abs(mouse_delta.y_length()) > DISTANCE_THRESHOLD;
+                    let taken = self.should_capture_mouse_direction(
+                        mouse_delta,
+                        inner.touch,
+                        flick,
+                        flick_rc,
                     );
+                    inner.declined = inner.touch && past && !taken;
+                    Some(taken)
+                };
+                let taken = take() == Some(true);
+                let do_intercept = inner.capture_events.is_some() || taken;
                 if do_intercept {
                     InputEventFilterResult::Intercept
                 } else if inner.pressed_mouse_state.is_some() {
@@ -800,9 +830,13 @@ impl FlickableData {
     fn should_capture_mouse_direction(
         &self,
         mouse_delta: LogicalVector,
+        touch: bool,
         flick: Pin<&Flickable>,
         flick_rc: &ItemRc,
     ) -> bool {
+        if touch {
+            return Self::drag_axis(mouse_delta, flick, flick_rc).is_some();
+        }
         let flickable_geometry = Flickable::geometry_without_virtual_keyboard(flick_rc);
         let flickable_width = flickable_geometry.width_length();
         let flickable_height = flickable_geometry.height_length();
@@ -816,6 +850,30 @@ impl FlickableData {
             && abs(mouse_delta.x_length()) > DISTANCE_THRESHOLD)
             || ((content_height > flickable_height || flick.content_y() != zero)
                 && abs(mouse_delta.y_length()) > DISTANCE_THRESHOLD)
+    }
+
+    /// The axis a finger's drag of `mouse_delta` moves this flickable along.
+    /// It's the axis the drag went further in, once past the threshold, if the content can move that way.
+    fn drag_axis(
+        mouse_delta: LogicalVector,
+        flick: Pin<&Flickable>,
+        flick_rc: &ItemRc,
+    ) -> Option<Axis> {
+        let flickable_geometry = Flickable::geometry_without_virtual_keyboard(flick_rc);
+        let zero = LogicalLength::zero();
+        let (dx, dy) = (abs(mouse_delta.x_length()), abs(mouse_delta.y_length()));
+        let (axis, moved) = if dx >= dy { (Axis::X, dx) } else { (Axis::Y, dy) };
+        let can_move = match axis {
+            Axis::X => {
+                flick.content_width() > flickable_geometry.width_length()
+                    || flick.content_x() != zero
+            }
+            Axis::Y => {
+                flick.content_height() > flickable_geometry.height_length()
+                    || flick.content_y() != zero
+            }
+        };
+        (can_move && moved > DISTANCE_THRESHOLD).then_some(axis)
     }
 
     /// Whether the flickable has any content to pan in either direction, regardless of mouse movement.
@@ -852,6 +910,7 @@ impl FlickableData {
                     inner.animate(flick, flick_rc);
                     inner.capture_events = None;
                     inner.pressed_mouse_state = None;
+                    inner.axis = None;
                     if was_capturing {
                         InputEventResult::EventAccepted
                     } else {
@@ -875,14 +934,33 @@ impl FlickableData {
                 // the mouse in the flickables coordinate system and never the content coordinate
                 // system.
                 if let Some((_pressed_time, _pressed_mouse_position)) = inner.pressed_mouse_state {
-                    let mouse_delta = *position - inner.last_mouse_position;
-                    inner.velocity_rb.push(crate::animations::current_tick(), mouse_delta);
-
+                    let mut mouse_delta = *position - inner.last_mouse_position;
                     let is_capturing = inner
                         .capture_events
                         .is_some_and(|f| f == CaptureEvents::MouseOrTouchScreen);
+                    if inner.touch && inner.axis.is_none() {
+                        inner.axis = Self::drag_axis(mouse_delta, flick, flick_rc);
+                        // What the finger did before the drag chose its axis is no part of its fling.
+                        if inner.axis.is_some() {
+                            inner.velocity_rb = VelocityRingBuffer::default();
+                        }
+                    }
+                    // Only the drag's own axis moves, and only it counts toward the fling.
+                    match inner.axis {
+                        Some(Axis::X) => mouse_delta.y = 0 as Coord,
+                        Some(Axis::Y) => mouse_delta.x = 0 as Coord,
+                        None => {}
+                    }
+                    inner.velocity_rb.push(crate::animations::current_tick(), mouse_delta);
                     if is_capturing
-                        || self.should_capture_mouse_direction(mouse_delta, flick, flick_rc)
+                        || inner.axis.is_some()
+                        || (!inner.touch
+                            && self.should_capture_mouse_direction(
+                                mouse_delta,
+                                false,
+                                flick,
+                                flick_rc,
+                            ))
                     {
                         // The drag event is meant to move the content, set it to the new position
                         // and start capturing mouse events.

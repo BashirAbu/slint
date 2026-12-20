@@ -1,0 +1,105 @@
+// Copyright © SixtyFPS GmbH <info@slint.dev>
+// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
+
+// A finger's drag moves the content along one axis, the one it went furthest in when it passed the threshold,
+// until it's released, and its fling keeps that axis.
+// A drag mostly along an axis a child flickable can't move goes to the flickable around it,
+// and stays there to the end.
+// A mouse drag moves both axes, as it always did.
+
+export component TestCase inherits Window {
+    width: 500phx;
+    height: 500phx;
+
+    both := Flickable {
+        x: 0phx;
+        y: 0phx;
+        width: 240phx;
+        height: 240phx;
+        content-width: 2000phx;
+        content-height: 2000phx;
+    }
+
+    outer := Flickable {
+        x: 250phx;
+        y: 0phx;
+        width: 240phx;
+        height: 240phx;
+        content-height: 2000phx;
+        inner := Flickable {
+            y: 0phx;
+            height: 100phx;
+            content-width: 2000phx;
+        }
+    }
+
+    out property <length> both-x: -both.content-x;
+    out property <length> both-y: -both.content-y;
+    out property <length> outer-y: -outer.content-y;
+    out property <length> inner-x: -inner.content-x;
+}
+
+/*
+
+```rust
+use slint::platform::WindowEvent;
+use slint_testing::{InternalEvent, LogicalPoint, TouchPhase};
+let instance = TestCase::new().unwrap();
+let finger = |x: f32, y: f32, phase: TouchPhase| {
+    instance.window().dispatch_event(WindowEvent::internal(InternalEvent::Touch { id: 1, position: LogicalPoint::new(x, y), phase }));
+    slint_testing::mock_elapsed_time(16);
+};
+
+// Mostly sideways: only sideways, even when the finger then goes down.
+let y = instance.get_both_y();
+finger(200.0, 100.0, TouchPhase::Started);
+finger(170.0, 104.0, TouchPhase::Moved);
+finger(150.0, 180.0, TouchPhase::Moved);
+assert_eq!(instance.get_both_x(), 50.);
+assert_eq!(instance.get_both_y(), y);
+finger(150.0, 180.0, TouchPhase::Ended);
+slint_testing::mock_elapsed_time(2000);
+assert!(instance.get_both_x() > 50., "its fling goes on sideways");
+assert_eq!(instance.get_both_y(), y);
+slint_testing::mock_elapsed_time(2000);
+
+// Mostly down, a little sideways: only up and down move, and the fling after the release too.
+let x = instance.get_both_x();
+finger(150.0, 200.0, TouchPhase::Started);
+for step in 1..=6 {
+    let step = step as f32;
+    finger(150.0 - 6.0 * step, 200.0 - 20.0 * step, TouchPhase::Moved);
+}
+assert!(instance.get_both_y() > 50.);
+assert_eq!(instance.get_both_x(), x);
+finger(114.0, 80.0, TouchPhase::Ended);
+slint_testing::mock_elapsed_time(2000);
+assert!(instance.get_both_y() > 100.);
+assert_eq!(instance.get_both_x(), x);
+
+// Mostly down over a child that only moves sideways: the one around it moves, never the child.
+finger(400.0, 90.0, TouchPhase::Started);
+finger(392.0, 70.0, TouchPhase::Moved);
+finger(380.0, 40.0, TouchPhase::Moved);
+assert_eq!(instance.get_inner_x(), 0.);
+assert!(instance.get_outer_y() > 0.);
+// Then sideways, the same drag: the child still doesn't take it over.
+finger(300.0, 40.0, TouchPhase::Moved);
+assert_eq!(instance.get_inner_x(), 0.);
+finger(300.0, 40.0, TouchPhase::Ended);
+slint_testing::mock_elapsed_time(2000);
+
+// A mouse still drags both ways at once, as before.
+use slint::{platform::PointerEventButton, LogicalPosition};
+let (x, y) = (instance.get_both_x(), instance.get_both_y());
+instance.window().dispatch_event(WindowEvent::PointerPressed { position: LogicalPosition::new(150.0, 150.0), button: PointerEventButton::Left });
+slint_testing::mock_elapsed_time(16);
+instance.window().dispatch_event(WindowEvent::PointerMoved { position: LogicalPosition::new(100.0, 120.0) });
+slint_testing::mock_elapsed_time(16);
+instance.window().dispatch_event(WindowEvent::PointerMoved { position: LogicalPosition::new(80.0, 100.0) });
+assert!(instance.get_both_x() > x && instance.get_both_y() > y);
+instance.window().dispatch_event(WindowEvent::PointerReleased { position: LogicalPosition::new(80.0, 100.0), button: PointerEventButton::Left });
+slint_testing::mock_elapsed_time(2000);
+```
+
+*/
