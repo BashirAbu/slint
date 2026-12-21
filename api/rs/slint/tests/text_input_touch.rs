@@ -25,6 +25,26 @@ slint::slint! {
     }
 }
 
+slint::slint! {
+    export component ScrolledComponent inherits Window {
+        in-out property <string> text <=> input.text;
+        out property <int> cursor: input.cursor-position-byte-offset;
+        out property <int> anchor: input.anchor-position-byte-offset;
+        // A form that scrolls holds a press back a moment, to see whether it starts a scroll.
+        Flickable {
+            viewport-height: 400px;
+            input := TextInput {
+                x: 10px;
+                y: 10px;
+                width: 380px;
+                height: 40px;
+                font-size: 20px;
+                single-line: true;
+            }
+        }
+    }
+}
+
 fn touch(ui: &TouchComponent, phase: TouchPhase, x: f32) {
     let position = LogicalPoint::new(x, 30.0);
     ui.window().dispatch_event(WindowEvent::internal(InternalEvent::Touch {
@@ -120,4 +140,28 @@ fn a_fingers_double_tap_on_a_word_selects_it_where_a_mouses_two_clicks_as_far_ap
         ui.window().dispatch_event(WindowEvent::PointerReleased { position: at(x), button });
     }
     assert_eq!(ui.get_cursor(), ui.get_anchor(), "a mouse's two clicks that far apart are two clicks");
+}
+
+#[test]
+fn a_fingers_double_tap_selects_a_word_in_a_box_that_scrolls() {
+    let _window = common::setup(400, 60);
+    let ui = ScrolledComponent::new().unwrap();
+    ui.show().unwrap();
+    ui.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+    ui.set_text("Misurata Medical Centre".into());
+    let tap = |x: f32| {
+        for phase in [TouchPhase::Started, TouchPhase::Ended] {
+            ui.window().dispatch_event(WindowEvent::internal(InternalEvent::Touch {
+                id: 0,
+                position: LogicalPoint::new(x, 30.0),
+                phase,
+            }));
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    tap(30.0);
+    tap(30.0);
+    let (cursor, anchor) = (ui.get_cursor(), ui.get_anchor());
+    assert_ne!(cursor, anchor, "a double tap in a box that scrolls selects");
+    assert_eq!(&ui.get_text()[cursor.min(anchor) as usize..cursor.max(anchor) as usize], "Misurata");
 }

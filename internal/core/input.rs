@@ -1910,9 +1910,10 @@ fn send_mouse_event_to_item(
     } else {
         let mut event = mouse_event.clone();
         event.translate(-geom.origin.to_vector());
-        // A finger lifts with an exit after every tap, so none was under it since: its count stands
-        // for the item it tapped again, which the window checks (a double tap on a word).
-        let elsewhere = last_top_item.map_or(!mouse_event.is_from_touch(), |x| *x != item_rc);
+        // A finger lifts with an exit after every tap, and a scroller replays the press it held back
+        // to the item under it: a finger's count is the window's, a second tap where the first was
+        // (a double tap on a word).
+        let elsewhere = !mouse_event.is_from_touch() && last_top_item.is_none_or(|x| *x != item_rc);
         if elsewhere {
             event.set_click_count(0);
         }
