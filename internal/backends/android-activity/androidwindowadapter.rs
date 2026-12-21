@@ -364,7 +364,9 @@ impl AndroidWindowAdapter {
                         MotionAction::Down => {
                             let position = position_for_event(motion_event, offset, scale);
 
-                            self.show_cursor_handles.set(false);
+                            if self.show_cursor_handles.replace(false) {
+                                self.send_ime();
+                            }
                             self.cursor_at_press.set(
                                 self.focused_text_input()
                                     .and_then(|(focus, _)| {
@@ -669,9 +671,23 @@ impl AndroidWindowAdapter {
         self.show_cursor_handles.set(true);
         self.send_ime();
         self.fade_handle_later();
-        if cursor == anchor && self.cursor_at_press.get() == cursor as i32 {
+        if cursor == anchor
+            && self.cursor_at_press.get() == cursor as i32
+            && self.near_cursor(position)
+        {
             self.java_helper.show_action_menu().unwrap_or_else(|e| print_jni_error(&self.app, e));
         }
+    }
+
+    /// Whether `position` is within a finger's reach of the cursor, as Android's fields ask of a
+    /// tap that offers the toolbar.
+    fn near_cursor(&self, position: LogicalPosition) -> bool {
+        const REACH: f32 = 24.;
+        self.last_ime.borrow().as_ref().is_some_and(|props| {
+            let (origin, size) = (props.cursor_rect_origin, props.cursor_rect_size);
+            (origin.x - REACH..=origin.x + size.width + REACH).contains(&position.x)
+                && (origin.y - REACH..=origin.y + size.height + REACH).contains(&position.y)
+        })
     }
 
     /// Starts again the time after which the cursor's handle fades; a selection's handles stay.

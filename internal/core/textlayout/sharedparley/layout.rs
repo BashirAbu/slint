@@ -542,6 +542,7 @@ impl Layout {
         // Past the paragraph's last character, Android's and iOS's fields draw the cursor at its
         // line's end in the paragraph's direction, even where the last characters run the other way.
         if local_offset == paragraph.range.len()
+            && !paragraph.range.is_empty()
             && let Some(line) = paragraph.layout.lines().last()
         {
             let metrics = line.metrics();
