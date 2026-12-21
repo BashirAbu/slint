@@ -104,15 +104,6 @@ impl Item for TouchArea {
         if hovering {
             *cursor = self.mouse_cursor();
         }
-        // A mouse's back and forward buttons navigate, as in a browser: the outermost TouchArea
-        // under the pointer takes them, whatever lies inside it.
-        if matches!(
-            event,
-            MouseEvent::Pressed { button: PointerEventButton::Back | PointerEventButton::Forward, .. }
-                | MouseEvent::Released { button: PointerEventButton::Back | PointerEventButton::Forward, .. }
-        ) {
-            return InputEventFilterResult::Intercept;
-        }
         InputEventFilterResult::ForwardAndInterceptGrab
     }
 
