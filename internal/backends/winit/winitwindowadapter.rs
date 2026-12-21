@@ -2171,10 +2171,10 @@ impl WindowAdapterInternal for WinitWindowAdapter {
             });
             match request {
                 corelib::window::InputMethodRequest::Enable(props) => {
-                    text_input.enable(&view, props.input_type)
+                    text_input.enable(&view, props.input_type, &props.input_method_hints)
                 }
                 corelib::window::InputMethodRequest::Update(props) => {
-                    text_input.update(&view, props.input_type)
+                    text_input.update(&view, props.input_type, &props.input_method_hints)
                 }
                 corelib::window::InputMethodRequest::Disable => text_input.disable(),
                 _ => {}

@@ -18,7 +18,9 @@ use std::rc::{Rc, Weak};
 
 use i_slint_core::SharedString;
 use i_slint_core::input::{InternalKeyEvent, KeyEventType, key_codes};
-use i_slint_core::items::{InputType, ItemRc, TextCursorAffinity, TextInput};
+use i_slint_core::items::{
+    CapitalizationMode, InputMethodHints, InputType, ItemRc, TextCursorAffinity, TextInput,
+};
 use i_slint_core::lengths::{LogicalPoint, LogicalRect, LogicalSize, LogicalVector};
 use i_slint_core::platform::WindowEvent;
 use i_slint_core::window::{WindowAdapter, WindowInner};
@@ -192,6 +194,7 @@ pub(crate) struct TextInputViewIvars {
     /// Shows the edit menu on a tap on the cursor, which `UITextInteraction` leaves to its text view.
     menu: OnceCell<Retained<UIEditMenuInteraction>>,
     input_type: Cell<InputType>,
+    hints: RefCell<InputMethodHints>,
     tokenizer: OnceCell<Retained<UITextInputStringTokenizer>>,
     /// Set while UIKit is told of a change Slint made.
     telling: Cell<bool>,
@@ -330,7 +333,7 @@ define_class!(
 
         #[unsafe(method(autocorrectionType))]
         fn autocorrection_type(&self) -> UITextAutocorrectionType {
-            if self.plain_text() {
+            if self.plain_text() && self.ivars().hints.borrow().auto_correct {
                 UITextAutocorrectionType::Default
             } else {
                 UITextAutocorrectionType::No
@@ -339,7 +342,7 @@ define_class!(
 
         #[unsafe(method(spellCheckingType))]
         fn spell_checking_type(&self) -> UITextSpellCheckingType {
-            if self.plain_text() {
+            if self.plain_text() && self.ivars().hints.borrow().auto_correct {
                 UITextSpellCheckingType::Default
             } else {
                 UITextSpellCheckingType::No
@@ -348,11 +351,7 @@ define_class!(
 
         #[unsafe(method(autocapitalizationType))]
         fn autocapitalization_type(&self) -> UITextAutocapitalizationType {
-            if self.plain_text() {
-                UITextAutocapitalizationType::Sentences
-            } else {
-                UITextAutocapitalizationType::None
-            }
+            capitalization(self.plain_text(), &self.ivars().hints.borrow())
         }
     }
 
@@ -657,6 +656,17 @@ fn offsets(range: &UITextRange) -> (usize, usize) {
     object.downcast_ref::<TextRange>().map_or((0, 0), |r| *r.ivars())
 }
 
+/// UIKit's capitalization for a text input; only plain text is capitalized, as its hints ask.
+fn capitalization(plain_text: bool, hints: &InputMethodHints) -> UITextAutocapitalizationType {
+    match hints.capitalization {
+        _ if !plain_text => UITextAutocapitalizationType::None,
+        CapitalizationMode::Sentences => UITextAutocapitalizationType::Sentences,
+        CapitalizationMode::Words => UITextAutocapitalizationType::Words,
+        CapitalizationMode::Characters => UITextAutocapitalizationType::AllCharacters,
+        _ => UITextAutocapitalizationType::None,
+    }
+}
+
 /// UIKit counts UTF-16 units; Slint counts UTF-8 bytes. An offset inside a character moves to
 /// the character's end.
 fn byte_offset(text: &str, utf16: usize) -> usize {
@@ -740,6 +750,7 @@ impl TextInputView {
             grabbed: Cell::new(None),
             menu: OnceCell::new(),
             input_type: Cell::new(InputType::Text),
+            hints: RefCell::default(),
             tokenizer: OnceCell::new(),
             told_text: RefCell::default(),
             telling: Cell::new(false),
@@ -753,12 +764,12 @@ impl TextInputView {
     }
 
     /// A text input took the focus: this view covers `view`, takes the keyboard and follows it.
-    pub(crate) fn enable(&self, view: &UIView, input_type: InputType) {
+    pub(crate) fn enable(&self, view: &UIView, input_type: InputType, hints: &InputMethodHints) {
         if self.superview().as_deref() != Some(view) {
             view.addSubview(self);
         }
         self.setFrame(view.bounds());
-        self.set_input_type(input_type);
+        self.set_input_type(input_type, hints);
         if !self.isFirstResponder() {
             self.becomeFirstResponder();
         }
@@ -773,9 +784,9 @@ impl TextInputView {
     }
 
     /// The focused text input changed: UIKit is told, unless UIKit made the change itself.
-    pub(crate) fn update(&self, view: &UIView, input_type: InputType) {
+    pub(crate) fn update(&self, view: &UIView, input_type: InputType, hints: &InputMethodHints) {
         self.setFrame(view.bounds());
-        self.set_input_type(input_type);
+        self.set_input_type(input_type, hints);
         if !self.ivars().in_uikit.get() {
             self.ivars().marked.set(None);
             self.changed();
@@ -785,8 +796,10 @@ impl TextInputView {
         }
     }
 
-    fn set_input_type(&self, input_type: InputType) {
-        if self.ivars().input_type.replace(input_type) != input_type && self.isFirstResponder() {
+    fn set_input_type(&self, input_type: InputType, hints: &InputMethodHints) {
+        let new_type = self.ivars().input_type.replace(input_type) != input_type;
+        let new_hints = self.ivars().hints.replace(hints.clone()) != *hints;
+        if (new_type || new_hints) && self.isFirstResponder() {
             self.reloadInputViews();
         }
     }
@@ -1048,7 +1061,35 @@ impl TextInputView {
 
 #[cfg(test)]
 mod tests {
-    use super::{byte_offset, utf16_offset};
+    use super::{
+        CapitalizationMode, InputMethodHints, UITextAutocapitalizationType, byte_offset,
+        capitalization, utf16_offset,
+    };
+
+    #[test]
+    fn capitalization_follows_the_hints_for_plain_text_only() {
+        let hints = |mode| {
+            let mut hints = InputMethodHints::default();
+            hints.capitalization = mode;
+            hints
+        };
+        assert_eq!(
+            capitalization(true, &hints(CapitalizationMode::None)),
+            UITextAutocapitalizationType::None
+        );
+        assert_eq!(
+            capitalization(true, &hints(CapitalizationMode::Words)),
+            UITextAutocapitalizationType::Words
+        );
+        assert_eq!(
+            capitalization(true, &InputMethodHints::default()),
+            UITextAutocapitalizationType::Sentences
+        );
+        assert_eq!(
+            capitalization(false, &hints(CapitalizationMode::Characters)),
+            UITextAutocapitalizationType::None
+        );
+    }
 
     #[test]
     fn utf16_offsets_map_to_utf8_bytes_and_back() {
