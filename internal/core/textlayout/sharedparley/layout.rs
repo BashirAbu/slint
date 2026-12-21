@@ -538,7 +538,21 @@ impl Layout {
             local_offset,
             affinity.into(),
         );
-        let rect = cursor.geometry(&paragraph.layout, cursor_width.get());
+        let mut rect = cursor.geometry(&paragraph.layout, cursor_width.get());
+        // Past the paragraph's last character, Android's and iOS's fields draw the cursor at its
+        // line's end in the paragraph's direction, even where the last characters run the other way.
+        if local_offset == paragraph.range.len()
+            && let Some(line) = paragraph.layout.lines().last()
+        {
+            let metrics = line.metrics();
+            let width = rect.width();
+            rect.x0 = if paragraph.layout.is_rtl() {
+                f64::from(metrics.offset)
+            } else {
+                f64::from(metrics.offset + metrics.advance)
+            };
+            rect.x1 = rect.x0 + width;
+        }
 
         PhysicalRect::new(
             PhysicalPoint::from_lengths(

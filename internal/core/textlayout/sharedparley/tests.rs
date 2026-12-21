@@ -525,3 +525,28 @@ fn a_right_to_left_line_after_a_number_stands_whole_in_a_left_aligned_box_it_fit
         assert!((0.0..1.0).contains(&first), "{width}: the line starts at the left, not at {first}");
     }
 }
+
+#[test]
+fn the_cursor_at_a_lines_end_stands_at_its_end_in_the_paragraphs_direction() {
+    // As in Android's and iOS's fields: past the last character the cursor is drawn at the line's
+    // end, right of a left-to-right line and left of a right-to-left one, even where the last
+    // characters, here a number after Hebrew, run the other way.
+    let cursor_width = PhysicalLength::new(1.0);
+    let downstream = crate::items::TextCursorAffinity::NextCharacter;
+    for (text, rtl) in [
+        ("Pen \u{5d0}\u{5d1}\u{5d2} 12", false),
+        ("Pen", false),
+        ("Pen ", false),
+        ("\u{5d0}\u{5d1}\u{5d2} Pen", true),
+        ("\u{5d0}\u{5d1}\u{5d2} 12", true),
+    ] {
+        let layout = layout_text(text);
+        let x = |offset| layout.cursor_rect_for_byte_offset(offset, downstream, cursor_width).origin.x;
+        let end = x(text.len());
+        for (offset, _) in text.char_indices() {
+            let other = x(offset);
+            let beyond = if rtl { other < end } else { other > end };
+            assert!(!beyond, "{text:?}: the cursor at {offset} ({other}) is past its end ({end})");
+        }
+    }
+}
