@@ -22,7 +22,7 @@ use i_slint_core::platform::{
 use i_slint_core::timers::{Timer, TimerMode};
 use i_slint_core::window::{InputMethodRequest, WindowInner};
 use i_slint_renderer_skia::{SkiaRenderer, SkiaSharedContext};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -44,8 +44,14 @@ pub struct AndroidWindowAdapter {
     pub offset: Cell<PhysicalPosition>,
 
     /// Whether the cursor handle should be shown.
-    /// They are shown when taping, but hidden whenever keys are pressed
+    /// As in Android's own fields, it is shown after a tap in the focused text input and fades
+    /// [`HANDLE_FADE`] after the last touch; a press hides it, and so does a key.
     pub(crate) show_cursor_handles: Cell<bool>,
+    /// What the input method was last told, sent again when the handle fades or shows.
+    last_ime: RefCell<Option<i_slint_core::window::InputMethodProperties>>,
+    pub(crate) handle_fade: Timer,
+    /// The focused text input's cursor when the finger went down, -1 for none.
+    cursor_at_press: Cell<i32>,
 
     long_press: RefCell<Option<LongPressDetection>>,
     last_pressed_state: Cell<ButtonState>,
@@ -89,6 +95,7 @@ impl i_slint_core::window::WindowAdapterInternal for AndroidWindowAdapter {
     fn input_method_request(&self, request: InputMethodRequest) {
         match request {
             InputMethodRequest::Enable(props) => {
+                self.last_ime.replace(Some(props.clone()));
                 self.java_helper
                     .set_imm_data(
                         &props,
@@ -114,6 +121,7 @@ impl i_slint_core::window::WindowAdapterInternal for AndroidWindowAdapter {
                 }
             }
             InputMethodRequest::Update(props) => {
+                self.last_ime.replace(Some(props.clone()));
                 self.java_helper
                     .set_imm_data(
                         &props,
@@ -192,6 +200,9 @@ impl AndroidWindowAdapter {
             fullscreen: Cell::new(false),
             offset: Default::default(),
             show_cursor_handles: Cell::new(false),
+            last_ime: RefCell::default(),
+            handle_fade: Timer::default(),
+            cursor_at_press: Cell::new(-1),
             long_press: RefCell::default(),
             last_pressed_state: Cell::new(ButtonState(0)),
         })
@@ -353,7 +364,16 @@ impl AndroidWindowAdapter {
                         MotionAction::Down => {
                             let position = position_for_event(motion_event, offset, scale);
 
-                            self.show_cursor_handles.set(true);
+                            self.show_cursor_handles.set(false);
+                            self.cursor_at_press.set(
+                                self.focused_text_input()
+                                    .and_then(|(focus, _)| {
+                                        let t =
+                                            focus.downcast::<i_slint_core::items::TextInput>()?;
+                                        Some(t.as_pin_ref().cursor_position_byte_offset())
+                                    })
+                                    .unwrap_or(-1),
+                            );
                             let _timer = Timer::default();
                             _timer.start(
                                 TimerMode::SingleShot,
@@ -375,7 +395,9 @@ impl AndroidWindowAdapter {
                             InputStatus::Handled
                         }
                         MotionAction::Up => {
-                            self.long_press.take();
+                            // Still there, the finger neither moved nor was held long: a tap.
+                            let tapped = self.long_press.take().is_some();
+                            let position = position_for_event(motion_event, offset, scale);
                             if let Some(p) = motion_event.pointers().next() {
                                 self.window.dispatch_event(WindowEvent::internal(
                                     InternalEvent::Touch {
@@ -384,6 +406,9 @@ impl AndroidWindowAdapter {
                                         phase: TouchPhase::Ended,
                                     },
                                 ));
+                            }
+                            if tapped {
+                                self.tapped(position);
                             }
                             InputStatus::Handled
                         }
@@ -618,9 +643,67 @@ impl AndroidWindowAdapter {
     }
 }
 
+/// How long the cursor's handle stays after the last touch, as in Android's `Editor`.
+const HANDLE_FADE: core::time::Duration = core::time::Duration::from_secs(4);
+
+impl AndroidWindowAdapter {
+    fn focused_text_input(
+        &self,
+    ) -> Option<(i_slint_core::items::ItemRc, i_slint_core::lengths::LogicalRect)> {
+        let focus = WindowInner::from_pub(&self.window).focus_item.borrow().upgrade()?;
+        focus.downcast::<i_slint_core::items::TextInput>()?;
+        let geometry =
+            focus.geometry().translate(focus.map_to_window(Default::default()).to_vector());
+        Some((focus, geometry))
+    }
+
+    /// A tap in the focused text input shows the cursor's handle until it fades; a tap on the
+    /// cursor itself also offers Paste and Select all, as Android's fields do.
+    fn tapped(&self, position: LogicalPosition) {
+        let Some((focus, geometry)) = self.focused_text_input() else { return };
+        if !geometry.contains(i_slint_core::lengths::logical_point_from_api(position)) {
+            return;
+        }
+        let text_input = focus.downcast::<i_slint_core::items::TextInput>().unwrap();
+        let (cursor, anchor) = text_input.as_pin_ref().selection_anchor_and_cursor();
+        self.show_cursor_handles.set(true);
+        self.send_ime();
+        self.fade_handle_later();
+        if cursor == anchor && self.cursor_at_press.get() == cursor as i32 {
+            self.java_helper.show_action_menu().unwrap_or_else(|e| print_jni_error(&self.app, e));
+        }
+    }
+
+    /// Starts again the time after which the cursor's handle fades; a selection's handles stay.
+    pub(crate) fn fade_handle_later(&self) {
+        self.handle_fade.start(TimerMode::SingleShot, HANDLE_FADE, || {
+            let Some(adaptor) = CURRENT_WINDOW.with_borrow(|x| x.upgrade()) else { return };
+            let selected = adaptor.focused_text_input().is_some_and(|(focus, _)| {
+                let text_input = focus.downcast::<i_slint_core::items::TextInput>().unwrap();
+                let (cursor, anchor) = text_input.as_pin_ref().selection_anchor_and_cursor();
+                cursor != anchor
+            });
+            if !selected {
+                adaptor.show_cursor_handles.set(false);
+                adaptor.send_ime();
+            }
+        });
+    }
+
+    /// Tells the input method again what it was last told, with the handles as they are now.
+    fn send_ime(&self) {
+        if let Some(props) = self.last_ime.borrow().as_ref() {
+            self.java_helper
+                .set_imm_data(props, self.window.scale_factor(), self.show_cursor_handles.get())
+                .unwrap_or_else(|e| print_jni_error(&self.app, e));
+        }
+    }
+}
+
 fn long_press_timeout() {
     let Some(adaptor) = CURRENT_WINDOW.with_borrow(|x| x.upgrade()) else { return };
     let Some(current) = adaptor.long_press.take() else { return };
+    adaptor.show_cursor_handles.set(true);
     if let Some(focus_item) =
         i_slint_core::window::WindowInner::from_pub(&adaptor.window).focus_item.borrow().upgrade()
     {

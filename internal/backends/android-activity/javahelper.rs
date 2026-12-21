@@ -722,6 +722,7 @@ fn callback_move_cursor_handle<'local>(
                 .upgrade()
             {
                 if let Some(text_input) = focus_item.downcast::<i_slint_core::items::TextInput>() {
+                    adaptor.fade_handle_later();
                     let scale_factor = adaptor.window.scale_factor();
                     let adaptor = adaptor.clone() as Rc<dyn WindowAdapter>;
                     let size = text_input
@@ -741,26 +742,22 @@ fn callback_move_cursor_handle<'local>(
                         &focus_item,
                     );
 
-                    let (cur_pos, cur_affinity) = if id == 0 {
-                        text_input.anchor_position_byte_offset.set(text_pos as i32);
-                        (text_pos as i32, affinity)
-                    } else {
-                        let current_cursor = text_input.as_pin_ref().cursor_position_byte_offset();
-                        let current_anchor = text_input.as_pin_ref().anchor_position_byte_offset();
-                        if (id == 1 && current_anchor < current_cursor)
-                            || (id == 2 && current_anchor > current_cursor)
-                        {
-                            if current_cursor == text_pos as i32 {
-                                return;
-                            }
+                    // 0 is the cursor's handle, 1 the selection's end at the cursor and 2 its
+                    // end at the anchor, whichever side of the screen each stands on. A
+                    // selection's end never moves onto its other end.
+                    let current_cursor = text_input.as_pin_ref().cursor_position_byte_offset();
+                    let current_anchor = text_input.as_pin_ref().anchor_position_byte_offset();
+                    let (cur_pos, cur_affinity) = match id {
+                        0 => {
                             text_input.anchor_position_byte_offset.set(text_pos as i32);
-                            (current_cursor, text_input.as_pin_ref().cursor_position_affinity())
-                        } else {
-                            if current_anchor == text_pos as i32 {
-                                return;
-                            }
                             (text_pos as i32, affinity)
                         }
+                        1 if text_pos as i32 != current_anchor => (text_pos as i32, affinity),
+                        2 if text_pos as i32 != current_cursor => {
+                            text_input.anchor_position_byte_offset.set(text_pos as i32);
+                            (current_cursor, text_input.as_pin_ref().cursor_position_affinity())
+                        }
+                        _ => return,
                     };
 
                     text_input.as_pin_ref().set_cursor_position_with_affinity(

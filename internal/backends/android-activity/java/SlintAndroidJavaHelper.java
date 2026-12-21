@@ -35,6 +35,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.app.Activity;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.Magnifier;
 import android.widget.PopupWindow;
 import android.view.inputmethod.BaseInputConnection;
 import android.os.Build;
@@ -45,6 +46,9 @@ class InputHandle extends ImageView {
     private PopupWindow mPopupWindow;
     private float mPressedX;
     private float mPressedY;
+    private float mDownX;
+    private float mDownY;
+    private boolean mMoved;
     private SlintInputView mRootView;
     private int cursorX;
     private int cursorY;
@@ -72,19 +76,37 @@ class InputHandle extends ImageView {
             case MotionEvent.ACTION_DOWN: {
                 mPressedX = ev.getRawX() - cursorX;
                 mPressedY = ev.getRawY() - cursorY;
+                mDownX = ev.getRawX();
+                mDownY = ev.getRawY();
+                mMoved = false;
                 break;
             }
 
             case MotionEvent.ACTION_MOVE: {
+                int slop = android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
+                if (!mMoved && Math.hypot(ev.getRawX() - mDownX, ev.getRawY() - mDownY) < slop) {
+                    break;
+                }
+                mMoved = true;
                 mRootView.hideActionMenu(ActionMode.DEFAULT_HIDE_DURATION);
-                int id = attr == android.R.attr.textSelectHandleLeft ? 1
-                        : attr == android.R.attr.textSelectHandleRight ? 2 : 0;
-                SlintAndroidJavaHelper.moveCursorHandle(id, Math.round(ev.getRawX() - mPressedX),
-                        Math.round(ev.getRawY() - mPressedY));
+                // 0 moves the cursor, 1 the selection's end at the cursor, 2 its end at the
+                // anchor: which of them is the left handle depends on the text's direction.
+                boolean left = attr == android.R.attr.textSelectHandleLeft;
+                int id = attr == android.R.attr.textSelectHandle ? 0 : left == mRootView.leftIsCursor ? 1 : 2;
+                int x = Math.round(ev.getRawX() - mPressedX);
+                int y = Math.round(ev.getRawY() - mPressedY);
+                SlintAndroidJavaHelper.moveCursorHandle(id, x, y);
+                mRootView.magnify(x, y);
                 break;
             }
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
+                mRootView.unmagnify();
+                // As in Android's own fields, a tap on the cursor's handle offers its toolbar.
+                if (!mMoved && ev.getActionMasked() == MotionEvent.ACTION_UP
+                        && attr == android.R.attr.textSelectHandle) {
+                    mRootView.showActionMenu();
+                }
                 break;
         }
         return true;
@@ -254,10 +276,35 @@ class SlintInputView extends View {
     private InputHandle mLeftHandle;
     private InputHandle mRightHandle;
     public Rect selectionRect = new Rect();
+    // Whether the left of two selection handles is at the cursor, not the anchor.
+    public boolean leftIsCursor = true;
+    private int mCursorHeight = 0;
+    private Magnifier mMagnifier;
+
+    // Shows Android's magnifier over the text line whose handle stands at `x`, `y` (window
+    // coordinates), as its own fields do while a handle is dragged.
+    public void magnify(int x, int y) {
+        if (android.os.Build.VERSION.SDK_INT < 28) {
+            return;
+        }
+        if (mMagnifier == null) {
+            mMagnifier = new Magnifier(this);
+        }
+        int[] at = new int[2];
+        getLocationInWindow(at);
+        mMagnifier.show(x - at[0], y - at[1] - mCursorHeight / 2);
+    }
+
+    public void unmagnify() {
+        if (mMagnifier != null) {
+            mMagnifier.dismiss();
+        }
+    }
 
     // num_handles: 0=hidden, 1=cursor handle, 2=selection handles
     public void setCursorPos(int left_x, int left_y, int right_x, int right_y, int cursor_height, int num_handles) {
         int handleHeight = 0;
+        mCursorHeight = cursor_height;
         if (num_handles == 1) {
             if (mLeftHandle != null) {
                 mLeftHandle.hide();
@@ -338,6 +385,7 @@ class SlintInputView extends View {
 
     public void showActionMenu() {
         if (mCurrentActionMode != null) {
+            mCurrentActionMode.invalidate();
             mCurrentActionMode.hide(0);
             return;
         }
@@ -379,6 +427,9 @@ class SlintInputView extends View {
 
             @Override
             public boolean onPrepareActionMode(ActionMode mode, Menu menu) {
+                boolean selected = Selection.getSelectionStart(mEditable) != Selection.getSelectionEnd(mEditable);
+                menu.findItem(0).setVisible(selected);
+                menu.findItem(1).setVisible(selected);
                 return true;
             }
 
@@ -614,7 +665,13 @@ public class SlintAndroidJavaHelper {
                 if (show_cursor_handles) {
                     num_handles = cursor_position == anchor_position ? 1 : 2;
                 }
-                if (cursor_position < anchor_position) {
+                // The left handle is the one further left on the screen, which in right-to-left
+                // text is the selection's logical end; on two lines, the one above.
+                boolean cursorLeft = cur_x < 0 || anchor_x < 0 || cur_y != anchor_y
+                        ? cursor_position < anchor_position
+                        : cur_x < anchor_x;
+                mInputView.leftIsCursor = cursorLeft;
+                if (cursorLeft) {
                     mInputView.setCursorPos(cur_x, cur_y, anchor_x, anchor_y, cursor_height, num_handles);
                 } else {
                     mInputView.setCursorPos(anchor_x, anchor_y, cur_x, cur_y, cursor_height, num_handles);
