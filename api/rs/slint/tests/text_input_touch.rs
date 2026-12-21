@@ -91,3 +91,33 @@ fn a_mouse_drag_still_selects() {
     ui.window().dispatch_event(WindowEvent::PointerReleased { position: at(200.0), button });
     assert_ne!(ui.get_cursor(), ui.get_anchor(), "a mouse drag selects");
 }
+#[test]
+fn a_fingers_double_tap_on_a_word_selects_it_where_a_mouses_two_clicks_as_far_apart_do_not() {
+    let _window = common::setup(400, 60);
+    let ui = TouchComponent::new().unwrap();
+    ui.show().unwrap();
+    ui.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+    for (text, word) in [("Misurata Medical Centre", "Misurata"), ("مركز مصراتة الطبي", "الطبي")] {
+        ui.set_text(SharedString::from(text));
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        // Two taps further apart than a mouse's two clicks may be, as a finger taps twice on one word.
+        tapped(&ui, 30.0);
+        tapped(&ui, 42.0);
+        let (cursor, anchor) = (ui.get_cursor(), ui.get_anchor());
+        assert_ne!(cursor, anchor, "{text}: a double tap selects");
+        let selected = &text[cursor.min(anchor) as usize..cursor.max(anchor) as usize];
+        assert_eq!(selected, word, "{text}: the word under the finger");
+        // Past the double-click interval, a tap only places the cursor again.
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        tapped(&ui, 42.0);
+        assert_eq!(ui.get_cursor(), ui.get_anchor(), "{text}: a later tap selects nothing");
+    }
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    let button = PointerEventButton::Left;
+    let at = |x: f32| LogicalPosition::new(x, 30.0);
+    for x in [30.0, 42.0] {
+        ui.window().dispatch_event(WindowEvent::PointerPressed { position: at(x), button });
+        ui.window().dispatch_event(WindowEvent::PointerReleased { position: at(x), button });
+    }
+    assert_eq!(ui.get_cursor(), ui.get_anchor(), "a mouse's two clicks that far apart are two clicks");
+}

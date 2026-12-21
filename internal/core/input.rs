@@ -1328,9 +1328,22 @@ pub struct ClickState {
     click_count: Cell<u8>,
     click_position: Cell<LogicalPoint>,
     click_button: Cell<PointerEventButton>,
+    /// The item the last press went to.
+    click_item: core::cell::RefCell<Option<crate::item_tree::ItemWeak>>,
 }
 
 impl ClickState {
+    /// Records the item a press went to.
+    pub(crate) fn pressed_on(&self, item: Option<&crate::item_tree::ItemRc>) {
+        *self.click_item.borrow_mut() = item.map(|item| item.downgrade());
+    }
+
+    /// Whether the last press went to `item`.
+    pub(crate) fn last_pressed(&self, item: Option<&crate::item_tree::ItemRc>) -> bool {
+        let last = self.click_item.borrow().as_ref().and_then(|weak| weak.upgrade());
+        item.is_some() && last.as_ref() == item
+    }
+
     /// Resets the timer and count.
     fn restart(
         &self,
@@ -1359,10 +1372,13 @@ impl ClickState {
             MouseEvent::Pressed { position, button, touch_finger_id, .. } => {
                 let instant_now = crate::animations::Instant::now(ctx);
 
+                // A finger's second tap lands further from its first than a mouse's second click:
+                // Android counts a double tap within 100dp of the first (`DOUBLE_TAP_SLOP`).
+                let reach: Coord = if touch_finger_id != 0 { 100 as _ } else { 10 as _ };
                 if let Some(click_count_time_stamp) = self.click_count_time_stamp.get() {
                     if instant_now - click_count_time_stamp < click_interval
                         && button == self.click_button.get()
-                        && (position - self.click_position.get()).square_length() < 100 as _
+                        && (position - self.click_position.get()).square_length() < reach * reach
                     {
                         self.click_count.set(self.click_count.get().wrapping_add(1));
                         self.click_count_time_stamp.set(Some(instant_now));
@@ -1894,7 +1910,10 @@ fn send_mouse_event_to_item(
     } else {
         let mut event = mouse_event.clone();
         event.translate(-geom.origin.to_vector());
-        if last_top_item.is_none_or(|x| *x != item_rc) {
+        // A finger lifts with an exit after every tap, so none was under it since: its count stands
+        // for the item it tapped again, which the window checks (a double tap on a word).
+        let elsewhere = last_top_item.map_or(!mouse_event.is_from_touch(), |x| *x != item_rc);
+        if elsewhere {
             event.set_click_count(0);
         }
         item.as_ref().input_event(&event, window_adapter, &item_rc, &mut result.cursor)

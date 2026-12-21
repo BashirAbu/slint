@@ -1084,9 +1084,18 @@ impl WindowInner {
 
         let accepted = dispatch_accepted | grab_accepted;
 
-        if last_top_item != mouse_input_state.top_item_including_delayed() {
+        let top_item = mouse_input_state.top_item_including_delayed();
+        let pressed = matches!(event, MouseEvent::Pressed { .. });
+        // Clicks again count on as a double click only on the item clicked before. A finger lifts
+        // with an exit after every tap, onto no item: its next tap on the item it tapped is still a
+        // repeat, as a double tap on a word is.
+        let same_again = last_top_item.is_none() && self.click_state.last_pressed(top_item.as_ref());
+        if last_top_item != top_item && top_item.is_some() && !same_again {
             self.click_state.reset();
             self.click_state.check_repeat(event, self.context());
+        }
+        if pressed {
+            self.click_state.pressed_on(top_item.as_ref());
         }
 
         if !had_delay && mouse_input_state.has_delayed_event() {

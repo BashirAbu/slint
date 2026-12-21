@@ -87,8 +87,10 @@ class InputHandle extends ImageView {
                 if (!mMoved && Math.hypot(ev.getRawX() - mDownX, ev.getRawY() - mDownY) < slop) {
                     break;
                 }
+                if (!mMoved) {
+                    mRootView.handleDragged(true);
+                }
                 mMoved = true;
-                mRootView.hideActionMenu(ActionMode.DEFAULT_HIDE_DURATION);
                 // 0 moves the cursor, 1 the selection's end at the cursor, 2 its end at the
                 // anchor: which of them is the left handle depends on the text's direction.
                 boolean left = attr == android.R.attr.textSelectHandleLeft;
@@ -102,9 +104,14 @@ class InputHandle extends ImageView {
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
                 mRootView.unmagnify();
-                // As in Android's own fields, a tap on the cursor's handle offers its toolbar.
-                if (!mMoved && ev.getActionMasked() == MotionEvent.ACTION_UP
-                        && attr == android.R.attr.textSelectHandle) {
+                if (mMoved) {
+                    mRootView.handleDragged(false);
+                }
+                // As in Android's own fields, a tap on the cursor's handle offers its toolbar, and a
+                // selection's toolbar comes back where the selection ends once its handle is let go.
+                boolean tapped = !mMoved && attr == android.R.attr.textSelectHandle;
+                boolean selection = mMoved && attr != android.R.attr.textSelectHandle;
+                if (ev.getActionMasked() == MotionEvent.ACTION_UP && (tapped || selection)) {
                     mRootView.showActionMenu();
                 }
                 break;
@@ -382,8 +389,21 @@ class SlintInputView extends View {
     }
 
     private ActionMode mCurrentActionMode;
+    // While a finger drags a handle the toolbar stays away, as in Android's own fields: over the
+    // selection, it would cover the magnifier that shows what is under the finger.
+    private boolean mHandleDragged;
+
+    public void handleDragged(boolean dragged) {
+        mHandleDragged = dragged;
+        if (dragged) {
+            hideActionMenu(-1);
+        }
+    }
 
     public void showActionMenu() {
+        if (mHandleDragged) {
+            return;
+        }
         if (mCurrentActionMode != null) {
             mCurrentActionMode.invalidate();
             mCurrentActionMode.hide(0);
