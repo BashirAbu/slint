@@ -6,6 +6,7 @@ mod color_scheme;
 mod font_size;
 mod keyboard_animator;
 mod scene;
+mod text_input;
 mod trait_observer;
 mod virtual_keyboard;
 
@@ -17,5 +18,6 @@ pub(crate) use scene::{
     SceneLifecycle, attach_window_to_scene, content_view, install_scene_lifecycle,
     safe_area_clear_of_window_controls,
 };
+pub(crate) use text_input::TextInputView;
 pub(crate) use trait_observer::TraitChangeObserver;
 pub(crate) use virtual_keyboard::{KeyboardNotifications, register_keyboard_notifications};

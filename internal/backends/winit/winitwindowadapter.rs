@@ -487,6 +487,8 @@ pub struct WinitWindowAdapter {
     /// separately via `process_touch_input` and does not affect this flag.
     pressed: Cell<bool>,
     keyboard_modifiers: Cell<winit::keyboard::ModifiersState>,
+    #[cfg(target_os = "ios")]
+    ios_text_input: std::cell::OnceCell<objc2::rc::Retained<crate::ios::TextInputView>>,
     current_resize_direction: Cell<Option<ResizeDirection>>,
     /// Allocates small i32 finger ids for winit's per-device u64 touch ids.
     touch_finger_ids: RefCell<crate::touch_finger_id::TouchFingerIdAllocator>,
@@ -543,6 +545,8 @@ impl WinitWindowAdapter {
             cursor_pos: Default::default(),
             pressed: Default::default(),
             keyboard_modifiers: Default::default(),
+            #[cfg(target_os = "ios")]
+            ios_text_input: Default::default(),
             current_resize_direction: Default::default(),
             touch_finger_ids: Default::default(),
         });
@@ -2155,6 +2159,28 @@ impl WindowAdapterInternal for WinitWindowAdapter {
     }
 
     fn input_method_request(&self, request: corelib::window::InputMethodRequest) {
+        // iOS edits the focused text input through UIKit's own text interaction, see `ios::TextInputView`.
+        #[cfg(target_os = "ios")]
+        if let Some(winit_window) = self.winit_window_or_none.borrow().as_window() {
+            let view = crate::ios::content_view(&winit_window);
+            let text_input = self.ios_text_input.get_or_init(|| {
+                crate::ios::TextInputView::new(
+                    objc2::MainThreadMarker::new().unwrap(),
+                    self.self_weak.clone(),
+                )
+            });
+            match request {
+                corelib::window::InputMethodRequest::Enable(props) => {
+                    text_input.enable(&view, props.input_type)
+                }
+                corelib::window::InputMethodRequest::Update(props) => {
+                    text_input.update(&view, props.input_type)
+                }
+                corelib::window::InputMethodRequest::Disable => text_input.disable(),
+                _ => {}
+            }
+            return;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(winit_window) = self.winit_window_or_none.borrow().as_window() {
             let props = match &request {
