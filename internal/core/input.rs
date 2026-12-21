@@ -2019,6 +2019,11 @@ impl TextCursorBlinker {
         }
     }
 
+    /// Makes the cursor visible, for a restart of its cycle.
+    pub fn show(self: Pin<&Self>) {
+        self.cursor_visible.set(true);
+    }
+
     /// Stops the blinking cursor timer. This is usually used for example when the window that contains
     /// text editable elements looses the focus or is hidden.
     pub fn stop(&self) {

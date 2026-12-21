@@ -1831,8 +1831,14 @@ impl TextInput {
         window_adapter: &Rc<dyn WindowAdapter>,
         self_rc: &ItemRc,
     ) {
+        let moved = self.cursor_position_byte_offset() != new_position
+            || self.cursor_position_affinity() != affinity;
         self.cursor_position_byte_offset.set(new_position);
         self.cursor_affinity.set(affinity);
+        // Android's and iOS's fields draw a cursor that moves where it goes at once.
+        if moved && self.has_focus() {
+            WindowInner::from_pub(window_adapter.window()).restart_cursor_blink();
+        }
         if new_position >= 0 {
             let pos = self
                 .cursor_rect_for_byte_offset(
