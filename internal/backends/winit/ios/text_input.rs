@@ -779,8 +779,13 @@ impl TextInputView {
 
     pub(crate) fn disable(&self) {
         self.ivars().marked.set(None);
+        let below = self.superview();
         self.resignFirstResponder();
         self.removeFromSuperview();
+        // UIKit hands the keyboard on to the view below, winit's own, which takes keys too.
+        if let Some(below) = below.filter(|below| below.isFirstResponder()) {
+            below.resignFirstResponder();
+        }
     }
 
     /// The focused text input changed: UIKit is told, unless UIKit made the change itself.
@@ -789,7 +794,9 @@ impl TextInputView {
         self.set_input_type(input_type, hints);
         if !self.ivars().in_uikit.get() {
             self.ivars().marked.set(None);
-            self.changed();
+            // Slint is running its change handlers here, and UIKit may answer by typing the keys it
+            // holds back, which would run them again from within: told once they are done.
+            self.later(Self::changed);
         } else {
             *self.ivars().told_text.borrow_mut() = self.focused().map(|f| f.text);
             self.hide_uikit_cursor();
@@ -800,7 +807,8 @@ impl TextInputView {
         let new_type = self.ivars().input_type.replace(input_type) != input_type;
         let new_hints = self.ivars().hints.replace(hints.clone()) != *hints;
         if (new_type || new_hints) && self.isFirstResponder() {
-            self.reloadInputViews();
+            // As in `update`: UIKit may type from within.
+            self.later(|this| this.reloadInputViews());
         }
     }
 
