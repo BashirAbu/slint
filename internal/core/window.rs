@@ -1314,7 +1314,9 @@ impl WindowInner {
 
         let mut item = self.focus_item.borrow().clone().upgrade();
 
-        if item.as_ref().is_some_and(|i| !i.is_visible()) {
+        // One a `Flickable` clips keeps it: it was scrolled away, or a virtual keyboard has just taken
+        // its room and it is not back in view yet. What is typed brings it back.
+        if item.as_ref().is_some_and(|i| !i.is_visible_or_clipped_by_flickable()) {
             // Reset the focus... not great, but better than keeping it.
             self.take_focus_item(&FocusEvent::FocusOut(FocusReason::TabNavigation));
             item = None;
