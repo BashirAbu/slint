@@ -278,9 +278,12 @@ impl Flickable {
         }
 
         if lower > upper {
-            // No translation can include all points simultaneously; pick nearest bound direction.
-            // This happens only with NaNs; guard anyway.
-            return zero;
+            // Longer than the view: left as it is while a part shows, else brought to its start.
+            if upper < view_len && lower > -view_len {
+                return zero;
+            }
+            let max_scroll = (content_len - view_len).max(zero);
+            return upper.min(max_scroll - current_view_start).max(-current_view_start);
         }
 
         // Allowed translation interval due to scroll limits

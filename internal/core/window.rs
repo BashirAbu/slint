@@ -1314,12 +1314,14 @@ impl WindowInner {
 
         let mut item = self.focus_item.borrow().clone().upgrade();
 
-        // One a `Flickable` clips keeps it: it was scrolled away, or a virtual keyboard has just taken
-        // its room and it is not back in view yet. What is typed brings it back.
+        // One a `Flickable` clips keeps it and is brought back into view: it was scrolled away, or a
+        // virtual keyboard has just taken its room.
         if item.as_ref().is_some_and(|i| !i.is_visible_or_clipped_by_flickable()) {
             // Reset the focus... not great, but better than keeping it.
             self.take_focus_item(&FocusEvent::FocusOut(FocusReason::TabNavigation));
             item = None;
+        } else if let Some(clipped) = item.as_ref().filter(|i| !i.is_visible()) {
+            clipped.try_scroll_into_visible();
         }
 
         let item_list = {
@@ -2418,6 +2420,8 @@ impl WindowInner {
         };
         window_item.virtual_keyboard_position.set(origin);
         window_item.virtual_keyboard_size.set(size);
+        // What the page shows or hides with the keyboard comes first: it decides the room there is.
+        self.ensure_tree_instantiated();
         if let Some(focus_item) = self.focus_item.borrow().upgrade() {
             focus_item.try_scroll_into_visible();
         }
