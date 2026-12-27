@@ -4,7 +4,7 @@
 // Only Fluent has lanes.
 //ignore: style-material,style-cupertino,style-cosmic,style-qt
 
-import { ListView } from "std-widgets.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
 export component TestCase inherits Window {
     width: 100px;
     height: 100px;
@@ -17,10 +17,18 @@ export component TestCase inherits Window {
         }
     }
 
+    still := ScrollView {
+        x: 200px;
+        lane-end: 14px;
+        lane-foot: 14px;
+        content := Rectangle { }
+    }
+
     in-out property <length> content-x <=> box.content-x;
     in-out property <length> content-y <=> box.content-y;
-    // What is seen of the content stops where the bars begin.
-    out property <bool> test: box.visible-width == 86px && box.visible-height == 86px;
+    // What is seen of the content begins at the view's corner and stops where the bars begin.
+    out property <bool> test: box.visible-width == 86px && box.visible-height == 86px
+        && content.absolute-position == still.absolute-position;
 }
 
 /*
