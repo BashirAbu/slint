@@ -1,0 +1,47 @@
+// Copyright © SixtyFPS GmbH <info@slint.dev>
+// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
+
+// Only Fluent has lanes.
+//ignore: style-material,style-cupertino,style-cosmic,style-qt
+
+import { ListView } from "std-widgets.slint";
+export component TestCase inherits Window {
+    width: 100px;
+    height: 100px;
+    box := ListView {
+        lane-end: 14px;
+        lane-foot: 14px;
+        content-width: 500px;
+        for row in 50: Rectangle {
+            height: 20px;
+        }
+    }
+
+    in-out property <length> content-x <=> box.content-x;
+    in-out property <length> content-y <=> box.content-y;
+    // What is seen of the content stops where the bars begin.
+    out property <bool> test: box.visible-width == 86px && box.visible-height == 86px;
+}
+
+/*
+```rust
+use slint::{LogicalPosition, platform::{PointerEventButton, WindowEvent}};
+
+let instance = TestCase::new().unwrap();
+assert!(instance.get_test());
+let drag = |from: (f32, f32), to: (f32, f32)| {
+    let button = PointerEventButton::Left;
+    let window = instance.window();
+    window.dispatch_event(WindowEvent::PointerPressed { position: LogicalPosition::new(from.0, from.1), button });
+    window.dispatch_event(WindowEvent::PointerMoved { position: LogicalPosition::new(to.0, to.1) });
+    window.dispatch_event(WindowEvent::PointerReleased { position: LogicalPosition::new(to.0, to.1), button });
+};
+
+// Each bar stands in its lane, at the box's edge, and still scrolls.
+drag((40., 93.), (55., 93.));
+assert!(instance.get_content_x() < 0.);
+assert_eq!(instance.get_content_y(), 0.);
+drag((93., 40.), (93., 55.));
+assert!(instance.get_content_y() < 0.);
+```
+*/
