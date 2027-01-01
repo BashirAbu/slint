@@ -34,13 +34,14 @@ define_class!(
         #[unsafe(method(tick:))]
         fn tick(&self, display_link: &CADisplayLink) {
             let this = self.ivars();
-            if let Some(layer) = unsafe { this.view.layer().presentationLayer() } {
-                (this.callback)(layer.frame());
-            }
-            let mut animator_ref = this.animator.borrow_mut();
-            if let Some(false) = animator_ref.as_ref().map(|animator| animator.isRunning()) {
+            let moving = this.animator.borrow().as_ref().is_some_and(|animator| animator.isRunning());
+            if !moving {
                 display_link.setPaused(true);
-                *animator_ref = None;
+                this.animator.take();
+                // What shows may still be a frame behind, and no other frame is asked for.
+                (this.callback)(this.view.frame());
+            } else if let Some(layer) = unsafe { this.view.layer().presentationLayer() } {
+                (this.callback)(layer.frame());
             }
         }
     }
@@ -190,5 +191,26 @@ mod tests {
         // Gone below the bottom, as UIKit says of a hidden keyboard: none of it.
         assert_eq!(over(rect(874., 336.), window), rect(874., 0.));
         assert_eq!(over(rect(1000., 336.), window), rect(874., 0.));
+    }
+    /// The slide ends between two frames, or while the system covers the window: what the view
+    /// shows then is where it was before.
+    #[test]
+    fn a_keyboard_that_stopped_is_told_where_it_ended() {
+        // SAFETY: the view is in no window, and no other thread is given it.
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let view = UIView::new(mtm);
+        let told = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let tell = told.clone();
+        let target =
+            DisplayLinkTarget::new(mtm, view.clone(), move |frame| tell.borrow_mut().push(frame));
+        let link =
+            unsafe { CADisplayLink::displayLinkWithTarget_selector(&target, objc2::sel!(tick:)) };
+        target.set_display_link(link.clone());
+        view.setFrame(rect(874., 336.));
+        let stopped = UIViewPropertyAnimator::new(mtm);
+        *target.ivars().animator.borrow_mut() = Some(stopped);
+        let _: () = unsafe { msg_send![&target, tick: &*link] };
+        assert_eq!(told.borrow().last(), Some(&rect(874., 336.)));
+        assert!(link.isPaused());
     }
 }
